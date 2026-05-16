@@ -1,99 +1,59 @@
 package main
 
 import (
-	"strconv"
+	"fmt"
+	"os"
+	"time"
+	"todo-app/config"
+	"todo-app/delivery/http"
+	"todo-app/delivery/http/middleware"
+	"todo-app/repository/mysql"
+	"todo-app/usecase"
 
 	"github.com/gofiber/fiber/v2"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-)
-
-type Task struct {
-	ID          int    `gorm:"primaryKey"`
-	Title       string `gorm:"not null"`
-	Description string `gorm:"not null"`
-	Done        bool   `gorm:"not null"`
-}
-
-var (
-	tasks  = make(map[int]Task, 0)
-	nextID = 1
+	"github.com/gofiber/fiber/v2/middleware/limiter"
+	fiberlogger "github.com/gofiber/fiber/v2/middleware/logger"
 )
 
 func main() {
-	dsn := "host=localhost user=postgres password=password dbname=postgres port=5432 sslmode=disable"
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	// Load config
+	cfg, err := config.Load()
 	if err != nil {
-		panic("failed to connect database")
+		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
+		os.Exit(1)
 	}
 
-	db.AutoMigrate(&Task{})
-
-	app := fiber.New()
-
-	app.Post("/tasks", func(c *fiber.Ctx) error {
-		var task Task
-		if err := c.BodyParser(&task); err != nil {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot parse JSON"})
-		}
-
-		task.ID = nextID
-		tasks[nextID] = task
-		nextID++
-		return c.Status(fiber.StatusCreated).JSON(task)
+	app := fiber.New(fiber.Config{
+		ErrorHandler: middleware.ErrorHandler,
 	})
+	app.Use(middleware.Recovery())
+	app.Use(fiberlogger.New(fiberlogger.Config{
+		Format: "[${time}] ${status} - ${method} ${path} (${latency})\n",
+	}))
 
-	app.Get("/tasks", func(c *fiber.Ctx) error {
-		taskList := []Task{}
-		for _, t := range tasks {
-			taskList = append(taskList, t)
-		}
-		return c.JSON(taskList)
-	})
+	// Rate limiting: 50 requests per 1 minute per IP
+	app.Use(limiter.New(limiter.Config{
+		Max:        50,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			return c.IP()
+		},
+		LimitReached: func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+				"error": "Too many requests, please try again later.",
+			})
+		},
+	}))
 
-	app.Get("/tasks/:id", func(c *fiber.Ctx) error {
-		id, err := strconv.Atoi(c.Params("id"))
-		if err != nil {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid ID"})
-		}
-		task, exists := tasks[id]
-		if !exists {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Task not found"})
-		}
-		return c.JSON(task)
-	})
+	db := config.InitDB(cfg.Database)
 
-	app.Put("/tasks/:id", func(c *fiber.Ctx) error {
-		id, err := strconv.Atoi(c.Params("id"))
-		if err != nil {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid ID"})
-		}
-		var update Task
-		if err := c.BodyParser(&update); err != nil {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot parse JSON"})
-		}
-		task, exists := tasks[id]
-		if !exists {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Task not found"})
-		}
-		task.Title = update.Title
-		task.Done = update.Done
-		tasks[id] = task
-		return c.JSON(task)
-	})
+	userRepo := mysql.NewUserRepository(db)
+	userUC := usecase.NewUserUsecase(userRepo, cfg.JWT)
+	http.NewUserHandler(app, userUC)
 
-	app.Delete("/tasks/:id", func(c *fiber.Ctx) error {
-		id, err := strconv.Atoi(c.Params("id"))
-		if err != nil {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid ID"})
-		}
-		_, exists := tasks[id]
-		if !exists {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Task not found"})
-		}
-		delete(tasks, id)
-		return c.SendStatus(fiber.StatusNoContent)
-	})
+	taskRepo := mysql.NewTaskMysqlRepo(db)
+	taskUC := usecase.NewTaskUsecase(taskRepo)
+	http.NewTaskHandler(app, taskUC, cfg.JWT.Secret)
 
-	app.Listen(":3000")
+	app.Listen(fmt.Sprintf(":%s", cfg.App.Port))
 }
