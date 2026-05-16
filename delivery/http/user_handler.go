@@ -1,6 +1,7 @@
 package http
 
 import (
+	"fmt"
 	"todo-app/delivery/http/middleware"
 	"todo-app/domain"
 	apperrors "todo-app/pkg/errors"
@@ -20,7 +21,7 @@ func NewUserHandler(app *fiber.App, userUsecase domain.UserUsecase) *UserHandler
 	handler := &UserHandler{userUsecase: userUsecase}
 
 	app.Post("/api/v1/auth/register", handler.Register)
-	app.Post("/api/v1/auth/login", handler.Login)
+	app.Post("/api/v1/auth/login", middleware.LoginLimiter(), handler.Login)
 	app.Post("/api/v1/auth/refresh", handler.RefreshToken)
 	app.Get("/api/v1/users/me", handler.GetProfile)
 
@@ -62,6 +63,7 @@ func (h *UserHandler) Register(c *fiber.Ctx) error {
 // @Success 200 {object} response.Response
 // @Router /api/v1/auth/login [post]
 func (h *UserHandler) Login(c *fiber.Ctx) error {
+	fmt.Printf("Login request from IP: %s\n", c.IP())
 	var req domain.LoginRequest
 	if err := c.BodyParser(&req); err != nil {
 		return apperrors.ErrBadRequest

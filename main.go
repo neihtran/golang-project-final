@@ -25,6 +25,7 @@ func main() {
 
 	app := fiber.New(fiber.Config{
 		ErrorHandler: middleware.ErrorHandler,
+		ProxyHeader:  "X-Forwarded-For",
 	})
 	app.Use(middleware.Recovery())
 	app.Use(fiberlogger.New(fiberlogger.Config{
